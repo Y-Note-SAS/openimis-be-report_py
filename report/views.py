@@ -112,11 +112,10 @@ def report(request, report_name, report_format="pdf", alternate=None):
     ):
         raise PermissionDenied(_("unauthorized"))
 
-    # parameters tend to get put in lists because they *could* be repeated
-    unlisted = {
-        k: (v[0] if isinstance(v, list) and len(v) == 0 else v)
-        for k, v in request.GET.items()
-    }
+    # One value per parameter: the last one when a parameter is repeated.
+    # (The old comprehension tested len(v) == 0, and QueryDict.items() never
+    # yields lists, so it already behaved like this.)
+    unlisted = request.GET.dict()
 
     data = report_config["python_query"](request.user, **unlisted)
     filename_from_data = data.get("report_filename", report_name)
@@ -184,7 +183,8 @@ def reportbro_previewer(request):
         except Exception as e:
             _remove_preview(preview_path)
             logger.exception(e)
-            return HttpResponseBadRequest('failed to generate report: ' + str(e))
+            # The exception text can carry paths and internals; it is in the log.
+            return HttpResponseBadRequest('failed to generate report')
     if request.method == 'GET':
         output_format = request.GET.get('outputFormat')
         if output_format not in ('pdf', 'xlsx'):

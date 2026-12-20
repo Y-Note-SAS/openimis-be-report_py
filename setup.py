@@ -25,7 +25,12 @@ setup(
         "cached-property",
         "nepalicalendar",
         "openimis-be-core",
-        "reportbro-lib",
+        # ReportBro evaluates report expressions with simpleeval, which before
+        # 1.0.5 lets an expression escape its sandbox (CVE-2026-32640).
+        # reportbro-lib 3.12.1 is the first release that requires simpleeval>=1.0.5;
+        # simpleeval is also pinned directly so no older lock can keep it back.
+        "reportbro-lib>=3.12.1",
+        "simpleeval>=1.0.5",
         "reportbro-fpdf",
     ],
     classifiers=[
