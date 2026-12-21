@@ -16,7 +16,7 @@ def add_rights(apps, schema_editor):
     Add edit_report permission to the IMIS Administrator and Scheme Administrator.
     """
     for ROLE_IS_SYSTEM in [SCHEME_ADMIN_ROLE_IS_SYSTEM, IMIS_ADMIN_ROLE_IS_SYSTEM]:
-        insert_role_right_for_system(ROLE_IS_SYSTEM, EDIT_REPORT_ROLE_RIGHT_ID, apps)
+        insert_role_right_for_system(ROLE_IS_SYSTEM, EDIT_REPORT_ROLE_RIGHT_ID)
 
 
 def remove_rights(apps, schema_editor):
