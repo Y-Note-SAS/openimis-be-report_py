@@ -94,10 +94,23 @@ class ReportConfig(AppConfig):
 
         for app in all_apps:
             try:
-                self.load_app_reports(app)
-            except Exception as exc:
-                logger.debug(f"{app}: unknown exception occurred while adding report_definitions: {exc}")
-
+                appreports = __import__(f"{app}.report")
+                if hasattr(appreports.report, "report_definitions") and isinstance(
+                    appreports.report.report_definitions, list
+                ):
+                    self.reports += appreports.report.report_definitions
+                    logger.debug(
+                        f"{app} {len(appreports.report.report_definitions)} reports loaded"
+                    )
+            except ModuleNotFoundError as exc:
+                # The module doesn't have a report.py, just skip
+                logger.debug(f"{app} has no report module, skipping")
+            except AttributeError as exc:
+                logger.debug(f"{app} reports couldn't be loaded")
+                raise  # This can be hiding actual compilation errors
+            except Exception:
+                # the reports of that app are not available: make it visible
+                logger.warning("%s reports couldn't be loaded", app, exc_info=True)
         logger.debug("done loading reports")
 
     def load_app_reports(self, app_):
