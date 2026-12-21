@@ -9,78 +9,34 @@ from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpRespo
 from django.template import loader
 from django.utils.translation import gettext as _
 from django.views.decorators.clickjacking import xframe_options_exempt
-from reportbro import ReportBroError
+from reportbro import Report, ReportBroError
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 
 from report.services import generate_report, get_report_definition
 
 from .apps import ReportConfig
+from .scope import out_of_scope_parameters, unscoped_run_refused
 
 logger = logging.getLogger(__file__)
 
 
-class HasReportRight(IsAuthenticated):
-    """
-    Authenticated, and holding the generic report right.
+def _report_right_required():
+    """Permission class (ported from the reference `core.views.check_user_rights`):
+    authenticated AND holding the generic report right."""
 
-    Backport of the view-level check of the CVE-2026-82489 fix. core's
-    check_user_rights(ReportConfig.gql_query_report_perms) is not used here: on
-    this branch ReportConfig.ready() rebinds the attribute from the module
-    configuration, so a list captured by a decorator at import time could be the
-    empty class default, and has_perms([]) is True for every user. The right is
-    read on each request instead.
-    """
+    class UserWithReportRight(IsAuthenticated):
+        def has_permission(self, request, view):
+            return super().has_permission(request, view) and \
+                request.user.has_perms(ReportConfig.gql_query_report_perms)
 
-    def has_permission(self, request, view):
-        return super().has_permission(request, view) and request.user.has_perms(
-            ReportConfig.gql_query_report_perms
-        )
-
-
-# Previews live in a directory of their own, so that a key can only ever name a
-# file this view wrote. The key is the basename of a NamedTemporaryFile: "tmp"
-# followed by characters from tempfile's alphabet, never a path separator or
-# a dot (OP-3352).
-PREVIEW_DIR_NAME = "openimis-report-preview"
-PREVIEW_KEY_PATTERN = re.compile(r"tmp[A-Za-z0-9_]+")
-
-
-def _preview_dir():
-    path = os.path.realpath(os.path.join(tempfile.gettempdir(), PREVIEW_DIR_NAME))
-    os.makedirs(path, mode=0o700, exist_ok=True)
-    return path
-
-
-def _remove_preview(path):
-    # Two requests for the same key may race; the loser has nothing to remove.
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
-
-
-def _preview_path(key):
-    """
-    Path of the preview a key names, or None if the key could name anything else.
-    fullmatch rather than match with "$": "$" also matches before a trailing
-    newline. realpath resolves symlinks and "..", so a key is also refused if it
-    resolves outside the preview directory.
-    """
-    if not isinstance(key, str) or not PREVIEW_KEY_PATTERN.fullmatch(key):
-        return None
-    preview_dir = _preview_dir()
-    path = os.path.realpath(os.path.join(preview_dir, key))
-    if os.path.dirname(path) != preview_dir:
-        return None
-    return path
+    return UserWithReportRight
 
 
 @api_view(["GET"])
-# Only authentication is enforced here: which right grants *this* report
-# depends on the report being asked for, which the permission class cannot see.
-# The rights check is below, once report_config is resolved.
+# Only authentication is enforced here: which right grants *this* report depends
+# on the report being asked for. The rights check is below (reference logic).
 @permission_classes([IsAuthenticated])
 def report(request, report_name, report_format="pdf", alternate=None):
     """
@@ -102,9 +58,8 @@ def report(request, report_name, report_format="pdf", alternate=None):
     report_definition = get_report_definition(
         report_name, report_config["default_report"]
     )
-    # Either the generic "may run reports" right or the right the report
-    # declares for itself is enough. A report that declares none is reachable
-    # with the generic right alone.
+    # Either the generic "may run reports" right or the right the report declares
+    # for itself is enough. A report that declares none needs the generic right.
     report_permission = report_config.get("permission")
     if not (
         request.user.has_perms(ReportConfig.gql_query_report_perms)
@@ -118,8 +73,26 @@ def report(request, report_name, report_format="pdf", alternate=None):
         for k, v in request.GET.items()
     }
 
+    # A location / health facility parameter outside the user's scope is refused
+    # before the query runs (the queries do not check it themselves).
+    refused = out_of_scope_parameters(request.user, unlisted)
+    if refused:
+        logger.warning("report %s refused, parameters out of scope: %s", report_name, refused)
+        raise PermissionDenied(_("unauthorized"))
+    # ... and so is a run on "all" (every district) or a national-only report, for a user
+    # narrowed to their districts
+    reason = unscoped_run_refused(request.user, report_name, unlisted)
+    if reason:
+        logger.warning("report %s refused for a location-restricted user: %s", report_name, reason)
+        raise PermissionDenied(_("unauthorized"))
+
     data = report_config["python_query"](request.user, **unlisted)
     filename_from_data = data.get("report_filename", report_name)
+
+    # The queries signal a bad (or out of scope) parameter by returning
+    # {"error": ...}: answer 400 instead of rendering the error into a PDF.
+    if isinstance(data, dict) and data.get("error"):
+        raise ValidationError(data["error"])
 
     return FileResponse(
         io.BytesIO(
@@ -135,7 +108,7 @@ def report(request, report_name, report_format="pdf", alternate=None):
 
 @api_view(["GET", "PUT", "POST"])
 @xframe_options_exempt
-@permission_classes([HasReportRight])
+@permission_classes([_report_right_required()])
 def reportbro_designer(request):
     template = loader.get_template("report/reportbro.html")
 
@@ -145,7 +118,7 @@ def reportbro_designer(request):
 
 @api_view(["GET", "PUT", "POST"])
 @xframe_options_exempt
-@permission_classes([HasReportRight])
+@permission_classes([_report_right_required()])
 def reportbro_previewer(request):
     """
     Generates a report preview within the designer. This can work in two ways:
