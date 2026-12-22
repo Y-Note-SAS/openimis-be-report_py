@@ -1,6 +1,6 @@
 import io
 import json
-
+import datetime
 from django.core.exceptions import ObjectDoesNotExist
 from django.contrib.staticfiles import finders
 from django.db import connection
@@ -12,7 +12,14 @@ from .default_report import default_report
 from django.core.serializers.json import DjangoJSONEncoder
 import logging
 logger = logging.getLogger(__name__)
+import re
 
+# Restrict the datetime key in the report bro eval to the datetime class to avoid security issues
+RESTRICTED_REPORT_BRO_EVAL_TABLE = {
+    'datetime': datetime.datetime,
+}
+# A stored procedure or parameter name that can be written into SQL as is.
+SQL_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 def get_report_definition(report_name, default, report_date=None):
     """
@@ -47,6 +54,13 @@ def run_stored_proc_report(stored_procedure_name, *args, **kwargs):
     :param kwargs: All parameters to pass to the stored procedure
     :return: a list of dict with the results from the stored procedure
     """
+    # Values are bound as parameters, but the procedure and parameter *names*
+    # are written into the SQL text. The report view passes every query-string
+    # key through as a kwarg, so a name is client input and must be a plain
+    # identifier.
+    for name in (stored_procedure_name, *kwargs):
+        if not isinstance(name, str) or not SQL_IDENTIFIER_PATTERN.fullmatch(name):
+            raise ValueError(f"invalid stored procedure or parameter name: {name!r}")
     with connection.cursor() as cur:
         sql_params = []
         params = []
@@ -174,7 +188,9 @@ class ReportService(object):
                     "data_dump": json.dumps(data, cls=DjangoJSONEncoder),
                 }
 
-        r = Report(json.loads(r), data)
+        # Same restricted eval table as generate_report: a stored definition can
+        # be overridden by users, and its expressions are evaluated here too.
+        r = Report(json.loads(r), data, custom_functions=RESTRICTED_REPORT_BRO_EVAL_TABLE)
         fname = filename if filename else f"{report}.{report_format}"
         if r.errors:
             raise ReportBroError(r.errors[0])
