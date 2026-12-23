@@ -9,7 +9,7 @@ os.chdir(os.path.normpath(os.path.join(os.path.abspath(__file__), os.pardir)))
 
 setup(
     name="openimis-be-report",
-    version='1.6.2',
+    version='1.6.3',
     packages=find_packages(),
     include_package_data=True,
     license="GNU AGPL v3",
@@ -31,7 +31,7 @@ setup(
         # simpleeval is also pinned directly so no older lock can keep it back.
         "reportbro-lib>=3.12.1",
         "simpleeval>=1.0.5",
-        "reportbro-fpdf",
+        "reportbro-fpdf2",
     ],
     classifiers=[
         "Environment :: Web Environment",
